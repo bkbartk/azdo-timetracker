@@ -509,9 +509,10 @@
   var recalcDoneTimer = null;
 
   function recalcInBackground(dataService, witClient, touchedEntries) {
-    var started = false, timer = null;
+    var started = false, timer = null, recalcIds = [];
     Promise.resolve().then(function () {
-      return recalcTotalHours(dataService, witClient, touchedEntries, function () {
+      return recalcTotalHours(dataService, witClient, touchedEntries, function (ids) {
+        recalcIds = ids.map(Number);
         started = true;
         recalcsRunning++;
         showRecalcStatus("working", "Updating total hours…");
@@ -522,6 +523,14 @@
     }).then(function (failures) {
       if (!started) return;
       finish();
+      // Tell the page which work items got a new total, so the work item
+      // form can reload itself and show it (the field was written via REST,
+      // which an open form doesn't pick up on its own).
+      var failedIds = (failures || []).map(function (f) { return f.id; });
+      var updatedIds = recalcIds.filter(function (id) { return failedIds.indexOf(id) === -1; });
+      if (updatedIds.length) {
+        document.dispatchEvent(new CustomEvent("tc-total-hours-updated", { detail: { ids: updatedIds } }));
+      }
       if (failures && failures.length) {
         showRecalcProblem("The total-hours field could not be updated on " +
           failures.map(function (f) { return "#" + f.id + " (" + f.message + ")"; }).join(", ") + ".");

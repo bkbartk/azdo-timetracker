@@ -437,6 +437,24 @@
       });
     }
 
+    // TimeCore wrote a new total-hours value via REST. Reload the open form
+    // so the field shows it — but only when it has no unsaved edits, since
+    // refresh() would throw those away.
+    document.addEventListener("tc-total-hours-updated", function(ev) {
+      var svc = window.workItemFormService;
+      var ids = (ev.detail && ev.detail.ids) || [];
+      if (!svc || !workItemId || ids.indexOf(Number(workItemId)) === -1) return;
+      Promise.resolve(svc.isDirty()).then(function(dirty) {
+        if (dirty) {
+          showMessage("Hours spent was updated — save or refresh the work item to see it.", "success");
+          return;
+        }
+        return svc.refresh();
+      }).catch(function(err) {
+        console.warn("[TimeTracker] Could not refresh the work item form", err);
+      });
+    });
+
     // Setup field observer for state changes
     function setupFieldObserver() {
       VSS.require(["VSS/Service", "TFS/WorkItemTracking/Services"], function(VSS_Service, WIT_Services) {
