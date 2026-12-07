@@ -35,6 +35,7 @@
         <button id="logTimeBtn" onclick="openLogTime()" style="display: none;">+ Log Time</button>
       </div>
       <div id="epicBlockedNote" class="message info" style="display: none;"></div>
+      <div id="yearChips" class="user-chips" style="display: none;"></div>
       <div id="userChips" class="user-chips" style="display: none;"></div>
       <div id="entriesList"></div>
       <div id="totalHours" class="total-hours" style="display: none;"></div>
@@ -91,7 +92,9 @@
     let workItemId = null;
     let currentUser = null;
     let selectedUserId = null; // per-user filter on the entries list; null = everyone (defaults to you on load)
-    const STORAGE_KEY_PREFIX = "timetracker_";
+    let selectedYear = new Date().getFullYear(); // year whose months are loaded, or "all"
+    let knownYears = []; // years with stored entries (settings registry + this year)
+    let loadSeq = 0; // ignore a slower, older load finishing after a newer one
     const LEGACY_STORAGE_KEY = "timetracker_entries";
     var TC = window.TimeCore;
     var EDIT_ICON = TC.EDIT_ICON;
@@ -154,7 +157,10 @@
                 onLoaded: function(args) {
                   console.log("[TimeTracker] Work item loaded:", args.id);
                   // Default to the logged-in user's entries, like Time Reports
-                  if (args.id !== workItemId) selectedUserId = currentUser && currentUser.id;
+                  if (args.id !== workItemId) {
+                    selectedUserId = currentUser && currentUser.id;
+                    selectedYear = new Date().getFullYear();
+                  }
                   workItemId = args.id;
                   loadTimeEntries();
                   applyEpicBlock();
@@ -261,44 +267,53 @@
       });
     }
 
-    // Get entries for a specific month
-    function getEntriesForMonth(storageKey) {
-      return window.dataService.getValue(storageKey, { scopeType: "Default" }).then(function(data) {
-        return data || [];
-      }, function(err) {
-        return [];
+    // Load the stored entries of one year (all 12 months), or with "all" of
+    // every year that has entries. Which years have entries comes from the
+    // settings registry of months saved to (the one the total-hours field
+    // uses), plus the current year; it also feeds the year chips.
+    function getAllEntries(scope) {
+      if (scope === undefined) scope = selectedYear;
+      return TC.getSettings(window.dataService).then(function(settings) {
+        var years = {};
+        years[new Date().getFullYear()] = true;
+        TC.asArray(settings.knownMonthKeys).forEach(function(k) {
+          var m = /_(\d{4})_\d{2}$/.exec(k);
+          if (m) years[m[1]] = true;
+        });
+        knownYears = Object.keys(years).map(Number).sort();
+        var keys = [];
+        (scope === "all" ? knownYears : [scope]).forEach(function(y) {
+          keys = keys.concat(TC.monthKeysBetween(y + "-01-01", y + "-12-01"));
+        });
+        return TC.loadEntriesForKeys(window.dataService, keys);
       });
     }
 
-    // Get all entries for the current work item (loads last 12 months)
-    function getAllEntries() {
-      var promises = [];
-      var today = new Date();
-      var monthKeys = [];
-
-      // Load last 12 months to ensure we get all entries for this work item
-      for (var i = 0; i < 12; i++) {
-        var date = new Date(today.getFullYear(), today.getMonth() - i, 1);
-        // Generate key directly from date object to avoid timezone issues
-        var year = date.getFullYear();
-        var month = String(date.getMonth() + 1).padStart(2, '0');
-        var key = STORAGE_KEY_PREFIX + year + "_" + month;
-        monthKeys.push(key);
-        promises.push(getEntriesForMonth(key));
+    // After a save, show the year the entry landed in so it is visible.
+    function showSavedYear(saved) {
+      if (selectedYear !== "all" && saved && saved.date) {
+        selectedYear = parseInt(String(saved.date).slice(0, 4), 10) || selectedYear;
       }
-      console.log("[TimeTracker] Loading data from months:", monthKeys);
+      loadTimeEntries();
+    }
 
-      return Promise.all(promises).then(function(results) {
-        var allEntries = [];
-        results.forEach(function(monthEntries) {
-          if (monthEntries.length > 0) {
-            console.log("[TimeTracker] Found", monthEntries.length, "entries in a month");
-          }
-          allEntries = allEntries.concat(monthEntries);
-        });
-        console.log("[TimeTracker] Total entries across all months:", allEntries.length);
-        return allEntries;
+    // Year chips: only when entries exist in more than one year.
+    function renderYearChips() {
+      var el = document.getElementById("yearChips");
+      if (knownYears.length < 2) { el.style.display = "none"; el.innerHTML = ""; return; }
+      el.innerHTML = "";
+      knownYears.concat(["all"]).forEach(function(y) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "user-chip" + (selectedYear === y ? " active" : "");
+        b.textContent = y === "all" ? "All years" : String(y);
+        b.onclick = function() {
+          selectedYear = y;
+          loadTimeEntries();
+        };
+        el.appendChild(b);
       });
+      el.style.display = "";
     }
 
     // Opens the shared Log Time dialog with this work item locked in.
@@ -318,7 +333,7 @@
           projectName: window.__projectName,
           initialItem: item,
           lockItem: true,
-          onSaved: function() { showMessage("Time entry saved!", "success"); loadTimeEntries(); }
+          onSaved: function(saved) { showMessage("Time entry saved!", "success"); showSavedYear(saved); }
         });
       }, function(err) {
         showMessage("Error: " + (err.message || err), "error");
@@ -326,9 +341,15 @@
     }
 
     function loadTimeEntries() {
-      console.log("[TimeTracker] Loading time entries for work item:", workItemId);
+      console.log("[TimeTracker] Loading time entries for work item:", workItemId, "year:", selectedYear);
+      var seq = ++loadSeq;
       Promise.all([getAllEntries(), TC.refreshEditCutoff(window.dataService)]).then(function(res) {
+        if (seq !== loadSeq) return;
         var entries = res[0];
+        if (selectedYear !== "all" && knownYears.indexOf(selectedYear) === -1) knownYears.push(selectedYear);
+        knownYears.sort();
+        renderYearChips();
+        var yearLabel = selectedYear === "all" ? "" : " in " + selectedYear;
         console.log("[TimeTracker] Loaded total entries from all months:", entries.length);
         var workItemEntries = entries.filter(function(e) {
           return e.workItemId === workItemId;
@@ -347,7 +368,8 @@
 
         if (workItemEntries.length === 0) {
           console.log("[TimeTracker] No entries to display");
-          listEl.innerHTML = "<p class='text-muted'>No time entries yet.</p>";
+          listEl.innerHTML = "<p class='text-muted'>" +
+            (selectedYear === "all" ? "No time entries yet." : "No time entries in " + selectedYear + ".") + "</p>";
           totalEl.style.display = "none";
           return;
         }
@@ -377,7 +399,7 @@
           '</div>';
         }).join("");
 
-        totalEl.textContent = "Total" + (selectedName ? " for " + selectedName : "") + ": " + totalHours.toFixed(2) + " hours";
+        totalEl.textContent = "Total" + (selectedName ? " for " + selectedName : "") + yearLabel + ": " + totalHours.toFixed(2) + " hours";
         totalEl.style.display = "block";
       });
     }
@@ -481,8 +503,8 @@
 
       console.log("[TimeTracker] Work item moved to closed state, checking for time entries...");
 
-      // Check if there are any time entries for this work item
-      getAllEntries().then(function(entries) {
+      // Check if there are any time entries for this work item (any year)
+      getAllEntries("all").then(function(entries) {
         var workItemEntries = entries.filter(function(e) {
           return e.workItemId === workItemId;
         });
@@ -526,7 +548,7 @@
           initialDesc: entry.description,
           entryId: entry.id,
           originalDate: entry.date,
-          onSaved: function() { showMessage('Entry updated', 'success'); loadTimeEntries(); }
+          onSaved: function(saved) { showMessage('Entry updated', 'success'); showSavedYear(saved); }
         });
       });
     }

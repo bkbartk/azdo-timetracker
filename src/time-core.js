@@ -1065,7 +1065,7 @@
       }
       p.then(function() {
         close();
-        if (config.onSaved) config.onSaved();
+        if (config.onSaved) config.onSaved({ date: date });
       }).catch(function(e) {
         showErr('Error: ' + (e && e.message ? e.message : 'could not save'));
         saveBtn.disabled = false;
