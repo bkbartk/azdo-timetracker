@@ -254,6 +254,8 @@
   function saveEntry(dataService, entry, witClient) {
     var key = getStorageKeyForDate(entry.date);
     return checkEditWindow(dataService, [entry.date]).then(function () {
+      return registerMonthKeys(dataService, [key]);
+    }).then(function () {
       return dataService.getValue(key, { scopeType: "Default" });
     }).then(function (data) {
       var monthEntries = data || [];
@@ -315,6 +317,59 @@
       return cfg || {};
     }, function () {
       return {};
+    });
+  }
+
+  // ---- Month registry ------------------------------------------------
+  // settings.knownMonthKeys lists every month document that holds entries,
+  // so readers that need "all of a work item's entries" (the work item
+  // form, the total-hours field) know which months to read without probing
+  // years of empty months. Every save adds its month; ensureMonthRegistry
+  // fills in, once, the months stored before the registry existed.
+
+  // Adds keys to the registry; a write only happens when one is new.
+  // Best-effort: a failed registry write never blocks the save itself.
+  function registerMonthKeys(dataService, keys) {
+    return getSettings(dataService).then(function (settings) {
+      var known = asArray(settings.knownMonthKeys).slice();
+      var added = false;
+      (keys || []).forEach(function (k) {
+        if (k && known.indexOf(k) === -1) { known.push(k); added = true; }
+      });
+      if (!added) return;
+      return dataService.setValue(SETTINGS_KEY, Object.assign({}, settings, { knownMonthKeys: known }), { scopeType: "Default" });
+    }).catch(function (err) {
+      console.warn("[TimeTracker] Could not update the month registry", err);
+    });
+  }
+
+  // One-time scan of the months the total-hours field covers (and two years
+  // ahead, for time logged in advance); registers each month that holds
+  // entries and marks the registry complete. Resolves to the registry.
+  var REGISTRY_SCAN_AHEAD_MONTHS = 24;
+  function ensureMonthRegistry(dataService) {
+    return getSettings(dataService).then(function (settings) {
+      if (settings.monthRegistryComplete) return asArray(settings.knownMonthKeys);
+      var now = new Date();
+      var keys = monthKeysBetween(
+        new Date(now.getFullYear(), now.getMonth() - TOTAL_HOURS_LOOKBACK_MONTHS, 1),
+        new Date(now.getFullYear(), now.getMonth() + REGISTRY_SCAN_AHEAD_MONTHS, 1)
+      );
+      return Promise.all(keys.map(function (k) {
+        return getEntriesForMonth(dataService, k).then(function (data) {
+          return asArray(data).length ? k : null;
+        });
+      })).then(function (found) {
+        // Re-read so a settings change made during the scan isn't lost.
+        return getSettings(dataService).then(function (fresh) {
+          var known = asArray(fresh.knownMonthKeys).slice();
+          found.forEach(function (k) { if (k && known.indexOf(k) === -1) known.push(k); });
+          return dataService.setValue(SETTINGS_KEY,
+            Object.assign({}, fresh, { knownMonthKeys: known, monthRegistryComplete: true }),
+            { scopeType: "Default" }
+          ).then(function () { return known; }, function () { return known; });
+        });
+      });
     });
   }
 
@@ -624,6 +679,8 @@
 
   function updateEntry(dataService, entryId, originalDate, updates, witClient) {
     return checkEditWindow(dataService, [originalDate, updates.date]).then(function () {
+      return registerMonthKeys(dataService, [getStorageKeyForDate(updates.date)]);
+    }).then(function () {
       return applyEntryUpdate(dataService, entryId, originalDate, updates, witClient);
     });
   }
@@ -1121,6 +1178,7 @@
     deleteEntryById: deleteEntryById,
     SETTINGS_KEY: SETTINGS_KEY,
     getSettings: getSettings,
+    ensureMonthRegistry: ensureMonthRegistry,
     asArray: asArray,
     EPIC_BLOCKED_MSG: EPIC_BLOCKED_MSG,
     isLoggingBlocked: isLoggingBlocked,

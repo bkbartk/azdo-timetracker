@@ -92,8 +92,7 @@
     let workItemId = null;
     let currentUser = null;
     let selectedUserId = null; // per-user filter on the entries list; null = everyone (defaults to you on load)
-    let selectedYear = new Date().getFullYear(); // year whose months are loaded, or "all"
-    let knownYears = []; // years with stored entries (settings registry + this year)
+    let selectedYear = new Date().getFullYear(); // year filter on the entries list, or "all"
     let loadSeq = 0; // ignore a slower, older load finishing after a newer one
     const LEGACY_STORAGE_KEY = "timetracker_entries";
     var TC = window.TimeCore;
@@ -267,27 +266,18 @@
       });
     }
 
-    // Load the stored entries of one year (all 12 months), or with "all" of
-    // every year that has entries. Which years have entries comes from the
-    // settings registry of months saved to (the one the total-hours field
-    // uses), plus the current year; it also feeds the year chips.
-    function getAllEntries(scope) {
-      if (scope === undefined) scope = selectedYear;
-      return TC.getSettings(window.dataService).then(function(settings) {
-        var years = {};
-        years[new Date().getFullYear()] = true;
-        TC.asArray(settings.knownMonthKeys).forEach(function(k) {
-          var m = /_(\d{4})_\d{2}$/.exec(k);
-          if (m) years[m[1]] = true;
-        });
-        knownYears = Object.keys(years).map(Number).sort();
-        var keys = [];
-        (scope === "all" ? knownYears : [scope]).forEach(function(y) {
-          keys = keys.concat(TC.monthKeysBetween(y + "-01-01", y + "-12-01"));
-        });
+    // Load every stored entry: months are stored for the whole organisation,
+    // not per work item, so the years this work item has hours in are only
+    // known after reading them. The month registry (filled in once from the
+    // existing data, then kept up to date by every save) says which month
+    // documents hold entries, so only those are read.
+    function getAllEntries() {
+      return TC.ensureMonthRegistry(window.dataService).then(function(keys) {
         return TC.loadEntriesForKeys(window.dataService, keys);
       });
     }
+
+    function yearOf(e) { return parseInt(String(e.date).slice(0, 4), 10); }
 
     // After a save, show the year the entry landed in so it is visible.
     function showSavedYear(saved) {
@@ -297,19 +287,27 @@
       loadTimeEntries();
     }
 
-    // Year chips: only when entries exist in more than one year.
-    function renderYearChips() {
+    // One chip per year this work item has hours in, plus "All years";
+    // hidden when all its hours fall in a single year (like the user chips).
+    function renderYearChips(entries, years) {
       var el = document.getElementById("yearChips");
-      if (knownYears.length < 2) { el.style.display = "none"; el.innerHTML = ""; return; }
+      if (years.length < 2) { el.style.display = "none"; el.innerHTML = ""; return; }
+      var hours = {}, total = 0;
+      entries.forEach(function(e) {
+        hours[yearOf(e)] = (hours[yearOf(e)] || 0) + e.hours;
+        total += e.hours;
+      });
       el.innerHTML = "";
-      knownYears.concat(["all"]).forEach(function(y) {
+      years.concat(["all"]).forEach(function(y) {
         var b = document.createElement("button");
         b.type = "button";
         b.className = "user-chip" + (selectedYear === y ? " active" : "");
-        b.textContent = y === "all" ? "All years" : String(y);
+        var h = y === "all" ? total : hours[y];
+        b.innerHTML = (y === "all" ? "All years" : String(y)) +
+          ' <span class="user-chip-hours">' + (Math.round(h * 100) / 100) + 'h</span>';
         b.onclick = function() {
           selectedYear = y;
-          loadTimeEntries();
+          renderEntries();
         };
         el.appendChild(b);
       });
@@ -340,68 +338,82 @@
       });
     }
 
+    var itemEntries = []; // this work item's entries, all years
+
     function loadTimeEntries() {
-      console.log("[TimeTracker] Loading time entries for work item:", workItemId, "year:", selectedYear);
+      console.log("[TimeTracker] Loading time entries for work item:", workItemId);
       var seq = ++loadSeq;
       Promise.all([getAllEntries(), TC.refreshEditCutoff(window.dataService)]).then(function(res) {
         if (seq !== loadSeq) return;
-        var entries = res[0];
-        if (selectedYear !== "all" && knownYears.indexOf(selectedYear) === -1) knownYears.push(selectedYear);
-        knownYears.sort();
-        renderYearChips();
-        var yearLabel = selectedYear === "all" ? "" : " in " + selectedYear;
-        console.log("[TimeTracker] Loaded total entries from all months:", entries.length);
-        var workItemEntries = entries.filter(function(e) {
-          return e.workItemId === workItemId;
-        });
-        console.log("[TimeTracker] Entries for this work item:", workItemEntries.length);
-
-        var listEl = document.getElementById("entriesList");
-        var totalEl = document.getElementById("totalHours");
-
-        renderUserChips(workItemEntries);
-        var selectedName = null;
-        if (selectedUserId) {
-          workItemEntries = workItemEntries.filter(function(e) { return e.userId === selectedUserId; });
-          if (workItemEntries.length) selectedName = workItemEntries[0].userName;
-        }
-
-        if (workItemEntries.length === 0) {
-          console.log("[TimeTracker] No entries to display");
-          listEl.innerHTML = "<p class='text-muted'>" +
-            (selectedYear === "all" ? "No time entries yet." : "No time entries in " + selectedYear + ".") + "</p>";
-          totalEl.style.display = "none";
-          return;
-        }
-
-        // Sort by date descending
-        workItemEntries.sort(function(a, b) {
-          return new Date(b.date) - new Date(a.date);
-        });
-
-        var totalHours = workItemEntries.reduce(function(sum, e) {
-          return sum + e.hours;
-        }, 0);
-
-        listEl.innerHTML = workItemEntries.map(function(e) {
-          var canModify = e.userId === currentUser.id && !TC.isEntryLocked(e.date);
-          return '<div class="time-entry-item">' +
-            '<div class="entry-info">' +
-              '<span class="entry-user">' + escapeHtml(e.userName) + '</span>' +
-              '<span class="entry-date">' + e.date + '</span>' +
-              (e.description ? '<span class="entry-description">' + escapeHtml(e.description) + '</span>' : '') +
-            '</div>' +
-            '<div style="display: flex; align-items: center; gap: 4px;">' +
-              '<span class="entry-hours">' + e.hours + 'h</span>' +
-              (canModify ? '<button class="icon-btn edit-btn" title="Edit" onclick="editEntry(\'' + e.id + '\')">' + EDIT_ICON + '</button>' : '') +
-              (canModify ? '<button class="icon-btn delete-btn" title="Delete" onclick="deleteEntry(\'' + e.id + '\')">' + DELETE_ICON + '</button>' : '') +
-            '</div>' +
-          '</div>';
-        }).join("");
-
-        totalEl.textContent = "Total" + (selectedName ? " for " + selectedName : "") + yearLabel + ": " + totalHours.toFixed(2) + " hours";
-        totalEl.style.display = "block";
+        itemEntries = res[0].filter(function(e) { return e.workItemId === workItemId; });
+        console.log("[TimeTracker] Entries for this work item:", itemEntries.length);
+        renderEntries();
       });
+    }
+
+    // Renders the loaded entries through the year and user filters; the
+    // chips call this directly, without reading storage again.
+    function renderEntries() {
+      var listEl = document.getElementById("entriesList");
+      var totalEl = document.getElementById("totalHours");
+
+      var years = [];
+      itemEntries.forEach(function(e) { var y = yearOf(e); if (years.indexOf(y) === -1) years.push(y); });
+      years.sort();
+      // One year or none: no year filter. Otherwise default to the current
+      // year, or the latest year with hours when there are none this year.
+      var year = selectedYear;
+      if (years.length < 2) year = "all";
+      else if (year !== "all" && years.indexOf(year) === -1) {
+        year = years.indexOf(new Date().getFullYear()) !== -1 ? new Date().getFullYear() : years[years.length - 1];
+        selectedYear = year;
+      }
+      renderYearChips(itemEntries, years);
+      var yearLabel = year === "all" ? "" : " in " + year;
+
+      var workItemEntries = year === "all" ? itemEntries.slice()
+        : itemEntries.filter(function(e) { return yearOf(e) === year; });
+
+      renderUserChips(workItemEntries);
+      var selectedName = null;
+      if (selectedUserId) {
+        workItemEntries = workItemEntries.filter(function(e) { return e.userId === selectedUserId; });
+        if (workItemEntries.length) selectedName = workItemEntries[0].userName;
+      }
+
+      if (workItemEntries.length === 0) {
+        listEl.innerHTML = "<p class='text-muted'>No time entries yet.</p>";
+        totalEl.style.display = "none";
+        return;
+      }
+
+      // Sort by date descending
+      workItemEntries.sort(function(a, b) {
+        return new Date(b.date) - new Date(a.date);
+      });
+
+      var totalHours = workItemEntries.reduce(function(sum, e) {
+        return sum + e.hours;
+      }, 0);
+
+      listEl.innerHTML = workItemEntries.map(function(e) {
+        var canModify = e.userId === currentUser.id && !TC.isEntryLocked(e.date);
+        return '<div class="time-entry-item">' +
+          '<div class="entry-info">' +
+            '<span class="entry-user">' + escapeHtml(e.userName) + '</span>' +
+            '<span class="entry-date">' + e.date + '</span>' +
+            (e.description ? '<span class="entry-description">' + escapeHtml(e.description) + '</span>' : '') +
+          '</div>' +
+          '<div style="display: flex; align-items: center; gap: 4px;">' +
+            '<span class="entry-hours">' + e.hours + 'h</span>' +
+            (canModify ? '<button class="icon-btn edit-btn" title="Edit" onclick="editEntry(\'' + e.id + '\')">' + EDIT_ICON + '</button>' : '') +
+            (canModify ? '<button class="icon-btn delete-btn" title="Delete" onclick="deleteEntry(\'' + e.id + '\')">' + DELETE_ICON + '</button>' : '') +
+          '</div>' +
+        '</div>';
+      }).join("");
+
+      totalEl.textContent = "Total" + (selectedName ? " for " + selectedName : "") + yearLabel + ": " + totalHours.toFixed(2) + " hours";
+      totalEl.style.display = "block";
     }
 
     // One chip per user with their total hours on this work item; clicking a
@@ -425,7 +437,7 @@
         b.innerHTML = escapeHtml(u.name) + ' <span class="user-chip-hours">' + (Math.round(u.hours * 100) / 100) + 'h</span>';
         b.onclick = function() {
           selectedUserId = u.id || null;
-          loadTimeEntries();
+          renderEntries();
         };
         el.appendChild(b);
       });
@@ -436,7 +448,7 @@
       if (!confirm("Delete this time entry?")) return;
 
       // Find the entry to get its date
-      getAllEntries().then(function(entries) {
+      Promise.resolve(itemEntries).then(function(entries) {
         var entry = entries.find(function(e) {
           return e.id === entryId;
         });
@@ -504,7 +516,7 @@
       console.log("[TimeTracker] Work item moved to closed state, checking for time entries...");
 
       // Check if there are any time entries for this work item (any year)
-      getAllEntries("all").then(function(entries) {
+      getAllEntries().then(function(entries) {
         var workItemEntries = entries.filter(function(e) {
           return e.workItemId === workItemId;
         });
@@ -530,7 +542,7 @@
     }
 
     function editEntry(entryId) {
-      getAllEntries().then(function(entries) {
+      Promise.resolve(itemEntries).then(function(entries) {
         var entry = entries.find(function(e) { return e.id === entryId; });
         if (!entry) { showMessage('Entry not found', 'error'); return; }
         if (!currentUser || entry.userId !== currentUser.id) { showMessage('You can only edit your own entries', 'error'); return; }
