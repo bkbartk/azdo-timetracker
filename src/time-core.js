@@ -312,8 +312,10 @@
     return v && typeof v.length === "number" ? Array.prototype.slice.call(v) : [];
   }
 
+  // The extension data service hands back the SDK's own promises, which
+  // have no .catch; wrap in a native Promise so callers can use one.
   function getSettings(dataService) {
-    return dataService.getValue(SETTINGS_KEY, { scopeType: "Default" }).then(function (cfg) {
+    return Promise.resolve(dataService.getValue(SETTINGS_KEY, { scopeType: "Default" })).then(function (cfg) {
       return cfg || {};
     }, function () {
       return {};
@@ -1120,7 +1122,7 @@
           });
         });
       }
-      p.then(function() {
+      Promise.resolve(p).then(function() {
         close();
         if (config.onSaved) config.onSaved({ date: date });
       }).catch(function(e) {
