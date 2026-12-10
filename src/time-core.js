@@ -661,7 +661,7 @@
     var changed = Object.keys(updates).some(function (k) { return updates[k] !== oldEntry[k]; });
     if (!changed) return updates;
     return Object.assign({}, updates, {
-      modifiedAt: (oldEntry.modifiedAt || []).concat([new Date().toISOString()])
+      modifiedAt: asArray(oldEntry.modifiedAt).concat([new Date().toISOString()])
     });
   }
 
@@ -1108,7 +1108,7 @@
             // its creation date and edit history and log this edit.
             if (oldEntry) {
               newEntry.createdAt = entryCreatedAt(oldEntry) || newEntry.createdAt;
-              newEntry.modifiedAt = (oldEntry.modifiedAt || []).concat([new Date().toISOString()]);
+              newEntry.modifiedAt = asArray(oldEntry.modifiedAt).concat([new Date().toISOString()]);
             }
             return deleteEntryById(config.dataService, config.entryId, config.originalDate, c)
               .then(function() { return saveEntry(config.dataService, newEntry, c); });

@@ -1312,7 +1312,7 @@
     function exportEntriesCSV() {
       var headers = ["Date", "User", "User Email", "Work Item ID", "Work Item Title", "Parent ID", "Parent Title", "Parent Type", "Epic", "Project", "Client", "Tags", "Hours", "Description", "Created At", "Last Modified", "Modified At (all)", "Times Modified", "Hera Code", "Hera Project"];
       var rows = filteredEntries.map(function(e) {
-        var mods = e.modifiedAt || [];
+        var mods = TC.asArray(e.modifiedAt);
         var hera = e.hera || {};
         return [
           e.date,
